@@ -10,6 +10,8 @@ static IMP orig_init;
 static IMP orig_loadRequest;
 static IMP orig_loadHTML;
 static IMP orig_loadData;
+static IMP orig_reload;
+static IMP orig_reloadFromOrigin;
 
 static const char *kJS =
 "(function(){"
@@ -102,6 +104,19 @@ static id cap_loadData(WKWebView *self, SEL _cmd, NSData *data, NSString *mime, 
     return r;
 }
 
+static id cap_reload(WKWebView *self, SEL _cmd) {
+    id r = ((id(*)(id,SEL))orig_reload)(self, _cmd);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ install_capture(self); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ install_capture(self); });
+    return r;
+}
+static id cap_reloadFromOrigin(WKWebView *self, SEL _cmd) {
+    id r = ((id(*)(id,SEL))orig_reloadFromOrigin)(self, _cmd);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ install_capture(self); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ install_capture(self); });
+    return r;
+}
+
 __attribute__((constructor))
 static void cap_start(void) {
     @autoreleasepool {
@@ -116,6 +131,10 @@ static void cap_start(void) {
         if (m) { orig_loadHTML = method_getImplementation(m); method_setImplementation(m, (IMP)cap_loadHTML); }
         m = class_getInstanceMethod(WK, @selector(loadData:MIMEType:characterEncodingName:baseURL:));
         if (m) { orig_loadData = method_getImplementation(m); method_setImplementation(m, (IMP)cap_loadData); }
-        write_marker("constructor v3");
+        m = class_getInstanceMethod(WK, @selector(reload));
+        if (m) { orig_reload = method_getImplementation(m); method_setImplementation(m, (IMP)cap_reload); }
+        m = class_getInstanceMethod(WK, @selector(reloadFromOrigin));
+        if (m) { orig_reloadFromOrigin = method_getImplementation(m); method_setImplementation(m, (IMP)cap_reloadFromOrigin); }
+        write_marker("constructor v4");
     }
 }
