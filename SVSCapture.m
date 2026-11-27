@@ -1,5 +1,4 @@
 ﻿#import <Foundation/Foundation.h>
-#import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -8,6 +7,9 @@
 
 static id g_handler;
 static IMP orig_init;
+static IMP orig_loadRequest;
+static IMP orig_loadHTML;
+static IMP orig_loadData;
 
 static const char *kJS =
 "(function(){"
@@ -47,28 +49,16 @@ static void write_marker(const char *s) {
 }
 @end
 
-static void capture_wv(WKWebView *wv) {
+static void install_capture(WKWebView *wv) {
     @try {
+        if (!wv) return;
         WKUserContentController *ucc = wv.configuration.userContentController;
         if (!ucc) return;
         static dispatch_once_t once;
         dispatch_once(&once, ^{ g_handler = [CapHandler new]; });
         @try { [ucc addScriptMessageHandler:g_handler name:@"cap"]; } @catch (__unused id e) {}
         [wv evaluateJavaScript:[NSString stringWithUTF8String:kJS] completionHandler:nil];
-        write_marker("existing WKWebView injected");
-    } @catch (__unused id e) {}
-}
-
-static void walk_view(UIView *v) {
-    if (!v) return;
-    if ([v isKindOfClass:NSClassFromString(@"WKWebView")]) capture_wv((WKWebView *)v);
-    for (UIView *s in v.subviews) walk_view(s);
-}
-
-static void inject_existing(void) {
-    @try {
-        for (UIWindow *w in [UIApplication sharedApplication].windows) walk_view(w);
-        write_marker("inject_existing pass done");
+        write_marker("install_capture");
     } @catch (__unused id e) {}
 }
 
@@ -94,18 +84,38 @@ static id cap_init(id self, SEL _cmd, CGRect frame, id config) {
     return ((id(*)(id,SEL,CGRect,id))orig_init)(self, _cmd, frame, config);
 }
 
+static id cap_loadRequest(WKWebView *self, SEL _cmd, NSURLRequest *req) {
+    id r = ((id(*)(id,SEL,id))orig_loadRequest)(self, _cmd, req);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ install_capture(self); });
+    return r;
+}
+
+static id cap_loadHTML(WKWebView *self, SEL _cmd, NSString *html, NSURL *base) {
+    id r = ((id(*)(id,SEL,id,id))orig_loadHTML)(self, _cmd, html, base);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ install_capture(self); });
+    return r;
+}
+
+static id cap_loadData(WKWebView *self, SEL _cmd, NSData *data, NSString *mime, NSString *enc, NSURL *base) {
+    id r = ((id(*)(id,SEL,id,id,id,id))orig_loadData)(self, _cmd, data, mime, enc, base);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ install_capture(self); });
+    return r;
+}
+
 __attribute__((constructor))
 static void cap_start(void) {
     @autoreleasepool {
         Class WK = NSClassFromString(@"WKWebView");
         if (!WK) return;
-        Method m = class_getInstanceMethod(WK, @selector(initWithFrame:configuration:));
-        if (m) {
-            orig_init = method_getImplementation(m);
-            method_setImplementation(m, (IMP)cap_init);
-        }
-        dispatch_async(dispatch_get_main_queue(), ^{ inject_existing(); });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ inject_existing(); });
-        write_marker("constructor");
+        Method m;
+        m = class_getInstanceMethod(WK, @selector(initWithFrame:configuration:));
+        if (m) { orig_init = method_getImplementation(m); method_setImplementation(m, (IMP)cap_init); }
+        m = class_getInstanceMethod(WK, @selector(loadRequest:));
+        if (m) { orig_loadRequest = method_getImplementation(m); method_setImplementation(m, (IMP)cap_loadRequest); }
+        m = class_getInstanceMethod(WK, @selector(loadHTMLString:baseURL:));
+        if (m) { orig_loadHTML = method_getImplementation(m); method_setImplementation(m, (IMP)cap_loadHTML); }
+        m = class_getInstanceMethod(WK, @selector(loadData:MIMEType:characterEncodingName:baseURL:));
+        if (m) { orig_loadData = method_getImplementation(m); method_setImplementation(m, (IMP)cap_loadData); }
+        write_marker("constructor v3");
     }
 }
